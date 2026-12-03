@@ -45,6 +45,8 @@ the squared innovations on the tuning seasons. The tuned values are in
 | stats.nba.com (nba_api 1.12.0) | game logs, team advanced stats (possessions), player game logs, schedules, standings | `data/raw/nba_stats/` |
 | official NBA injury report PDFs | pre-game snapshots; HTTP `Last-Modified` is the publication time | `data/raw/injury_reports/` |
 | Wikidata P625 | arena coordinates (QIDs checked by hand) | `configs/venue_aliases.csv`, `configs/venues.csv` |
+| stats.nba.com play-by-play (PlayByPlayV3), 2016-17 on | one parquet per game, for garbage time | `data/raw/pbp/<season>/` |
+| stats.nba.com LeagueDashPlayerBioStats, PlayerIndex, DraftCombinePlayerAnthro | height, age, draft slot, position, combine measurements (parquet) | `data/raw/player_bio/`, `player_index/`, `draft_combine/` |
 
 `data/raw/manifest.jsonl` records the URL, fetch time and sha256 of every raw file. The data
 come from stats.nba.com and NBA.com, so the NBA terms of use apply, and the data are for
@@ -84,6 +86,29 @@ of the CatBoost gain (0.6177). CatBoost is less well calibrated than the linear 
 (ECE 0.0322 to 0.0351 against 0.0289). Platt calibration fitted on the held-out last training
 season leaves ECE at 0.0338. The Kalman strength has a lower log loss and MAE than the dynamic
 strength, but it is less well calibrated (ECE 0.0328 against 0.0289).
+
+### Single-game model: extra feature groups
+
+`game-model-ext` (`reports/game_model_ext.csv`, `game_model_ext_params.json`). The base is
+`cb_full`. Groups are chosen by forward selection on the pooled log loss of the selection
+seasons 2016-17 to 2023-24 (rolling fits). A group enters while its gain exceeds one standard
+error of the paired per-game difference. 2024-25 and 2025-26 are only scored.
+
+| Spec | Selection 2016-24 log loss | Test 2024-26 log loss | Test accuracy |
+|---|---|---|---|
+| base (`cb_full`) | 0.6253 | 0.5881 | 0.6882 |
+| + tonight's roster | 0.6195 | 0.5854 | 0.6894 |
+| + age development | 0.6193 | 0.5854 | 0.6898 |
+| + in-season player value (selected) | 0.6185 | 0.5865 | 0.6931 |
+
+The groups are late-season motivation, tonight's expected roster value, style matchups,
+positional value and height, age development with a rookie prior, and in-season player value
+(this season's box value blended with the prior by minutes). The in-season group enters first;
+no second group passes the rule. Calibration (Platt, isotonic, temperature) does not beat the
+raw probabilities on the selection seasons. With one fit on seasons up to 2023-24 (`fixed`
+rows), log loss on 2024-26 goes from 0.5895 to 0.5867 and accuracy from 0.6898 to 0.6894.
+Garbage-time-adjusted strength is built from play-by-play once it covers 95% of games from
+2016-17 on; the current report predates that.
 
 ### Remaining-season simulation
 
@@ -208,6 +233,9 @@ uv run python -m nba_sos.pipeline project
 uv run python -m nba_sos.pipeline playoff-risers
 uv run python -m nba_sos.pipeline report-check
 uv run python -m nba_sos.pipeline line-check       # needs rows in configs/preseason_win_totals.csv
+uv run python -m nba_sos.pipeline fetch-bio        # network: player height/age per season, positions, draft combine
+uv run python -m nba_sos.pipeline fetch-pbp --from 2016-17   # network: play-by-play, one parquet per game (hours)
+uv run python -m nba_sos.pipeline game-model-ext   # extra feature groups, forward selection, calibration
 ```
 
 `build` reads only `data/raw/` and can be rerun. If an error-level validation check fails, it
@@ -229,6 +257,7 @@ and `report-check` (features and tuned parameters), and `replay` before `line-ch
 | `project` | `season_sim_projection_<season>.csv`, `season_sim_projection_<season>.json` |
 | `report-check` | `injury_report_check.csv`, `injury_report_status_miss.json` |
 | `line-check` | `season_sim_preseason_lines.csv` (only once the lines file has rows) |
+| `game-model-ext` | `game_model_ext.csv`, `game_model_ext_errors.csv`, `game_model_ext_params.json` |
 | `live` | `live/<stamp>/projection.csv`, `live/<stamp>/injury_report.csv`, `live/<stamp>/meta.json` (git-ignored) |
 
 The column labels `cb_phase2`, `cb_phase3` and `dyn+phase2_injury` in the availability reports
