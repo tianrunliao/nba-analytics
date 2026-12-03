@@ -10,6 +10,9 @@ python -m nba_sos.pipeline replay              # remaining-season simulation: hi
 python -m nba_sos.pipeline project             # current season: expected wins, seeds, remaining D-SOS
 python -m nba_sos.pipeline live                # network: fresh snapshot + latest injury report + projection
 python -m nba_sos.pipeline report-check        # does the official pre-game report improve forecasts made at a cutoff
+python -m nba_sos.pipeline game-model-ext      # extra feature groups, calibration, error analysis
+python -m nba_sos.pipeline fetch-pbp --from 2016-17   # network: play-by-play, one parquet per game
+python -m nba_sos.pipeline fetch-bio           # network: player height/weight per season, positions
 python -m nba_sos.pipeline line-check          # season-start projections vs preseason win lines (configs/preseason_win_totals.csv)
 python -m nba_sos.pipeline playoff-risers      # players who play better in the playoffs than in the regular season
 python -m nba_sos.pipeline analysis            # player values, model variants, star vs depth, top players
@@ -59,10 +62,14 @@ def main(argv: list[str] | None = None) -> None:
             "live",
             "report-check",
             "line-check",
+            "fetch-pbp",
+            "fetch-bio",
+            "game-model-ext",
         ],
     )
     ap.add_argument("--refresh", action="store_true", help="re-download cached payloads")
     ap.add_argument("--n", type=int, default=15, help="window length for window-sos")
+    ap.add_argument("--from", dest="first_season", default="2016-17", help="first season for fetch-pbp")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     paths = Paths(PROJECT_ROOT)
@@ -228,6 +235,22 @@ def main(argv: list[str] | None = None) -> None:
         out["metrics"].to_csv(paths.reports / "injury_report_check.csv", index=False)
         (paths.reports / "injury_report_status_miss.json").write_text(json.dumps(out["status_tables"], indent=2))
         print(out["metrics"].round(4).to_string())
+    elif args.command == "game-model-ext":
+        from .models import game_model_ext as GX
+
+        out = GX.run(paths)
+        GX.write(paths, out)
+        m = out["metrics"]
+        print(m[m.season == "pooled"].round(4).to_string())
+        print(out["meta"])
+    elif args.command == "fetch-pbp":
+        from .ingestion.game_detail import fetch_pbp_seasons
+
+        print(fetch_pbp_seasons(paths, cfg, args.first_season))
+    elif args.command == "fetch-bio":
+        from .ingestion.game_detail import fetch_bio
+
+        print(len(fetch_bio(paths, cfg)), "files written")
     elif args.command == "line-check":
         from .models import season_simulation as SIM
 
