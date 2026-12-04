@@ -202,3 +202,55 @@ def test_tracking_fetch_covers_tracking_seasons_for_players_and_teams(tmp_path):
     assert {c[1] for c in calls} == {"2013-14", "2014-15"} and len(recs) == 4  # no tracking before 2013-14
     df = pd.read_parquet(tmp_path / "data" / "raw" / "tracking_possessions_player" / "2013-14.parquet")
     assert df.TIME_OF_POSS.iloc[0] == 300.5
+
+
+def test_surprise_uses_only_earlier_games_of_the_season():
+    t = pd.date_range("2030-11-01", periods=6, freq="D", tz="UTC")
+    x = pd.DataFrame(
+        {
+            "season": "2030-31",
+            "game_id": [f"g{i}" for i in range(6)],
+            "tipoff_utc": t,
+            "home_team_id": [1, 2, 1, 2, 1, 2],
+            "away_team_id": [2, 1, 2, 1, 2, 1],
+            "y": [10.0, -4.0, 6.0, 2.0, 8.0, -1.0],
+            "dyn_diff": 0.0,
+            "home_flag": 0.0,
+        }
+    )
+    s = GC.surprise(x).set_index(["game_id", "team_id"])
+    assert np.isnan(s.loc[("g0", 1), "surprise_mean"]) and s.loc[("g0", 1), "surprise_n"] == 0
+    assert s.loc[("g2", 1), "surprise_mean"] == pytest.approx((10 + 4) / 2)  # team 1: +10, then +4 away
+    x2 = x.copy()
+    x2.loc[5, "y"] = 99.0
+    s2 = GC.surprise(x2).set_index(["game_id", "team_id"])
+    pd.testing.assert_frame_equal(s.drop(index="g5", level=0).sort_index(), s2.drop(index="g5", level=0).sort_index())
+
+
+def test_creation_counts_only_games_before(monkeypatch, tmp_path):
+    from nba_sos.config import Paths
+
+    lg = pd.DataFrame(
+        {
+            "GAME_ID": ["0023000001"] * 3 + ["0023000002"] * 3,
+            "GAME_DATE": ["2030-11-01"] * 3 + ["2030-11-03"] * 3,
+            "TEAM_ID": 1,
+            "PLAYER_ID": [10, 11, 12, 10, 11, 12],
+            "MIN": 30.0,
+            "FGA": [20, 10, 5, 99, 99, 99],
+            "FTA": [0, 0, 0, 0, 0, 0],
+        }
+    )
+    monkeypatch.setattr(GC.nba_stats, "load", lambda store, name, season: lg.copy())
+    shots = pd.DataFrame(
+        {"game_id": ["0023000001"] * 3, "team_id": 1, "player_id": [10, 11, 12], "fga": [20, 10, 5], "mid": [5, 4, 1]}
+    )
+    monkeypatch.setattr(GC, "_pbp_shots", lambda paths: shots)
+    monkeypatch.setattr(
+        GC, "_top_conc_prev", lambda paths: pd.DataFrame(columns=["season", "team_id", "top_conc_prev"])
+    )
+    games = pd.DataFrame({"season": "2030-31", "game_id": ["0023000001", "0023000002"]})
+    c = GC.creation(Paths(tmp_path), games).set_index("game_id")
+    assert np.isnan(c.loc["0023000001", "conc_to_date"])
+    assert c.loc["0023000002", "conc_to_date"] == pytest.approx(30 / 35)  # game 1 only
+    assert np.isnan(c.loc["0023000002", "role_mid_to_date"])  # no pbp for game 2 itself

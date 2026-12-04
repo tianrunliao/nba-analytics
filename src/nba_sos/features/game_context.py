@@ -633,3 +633,106 @@ def tune_prior_minutes(x: pd.DataFrame) -> tuple[float, dict]:
     err["prior_only"] = float(np.average((t.vbox_after - t.V_dev) ** 2, weights=t.min_after))
     best = min(PRIOR_MINUTES, key=lambda m: err[m])
     return best, err
+
+
+# ------------------------------------------------------------------ creation and surprise
+CREATION = ["conc_to_date", "role_mid_to_date", "top_conc_prev"]
+SURPRISE = ["surprise_mean", "surprise_ewm", "surprise_n"]
+SURPRISE_HALFLIFE = 10  # games
+
+
+def _pbp_shots(paths: Paths) -> pd.DataFrame:
+    """Per (game_id, team_id, player_id): field-goal attempts and midrange attempts (two-pointers
+    from 10 feet or more), from play-by-play."""
+    rows = []
+    for f in sorted((paths.raw / "pbp").glob("*/*.parquet")):
+        s = pd.read_parquet(f, columns=["personId", "teamId", "shotDistance", "shotValue", "isFieldGoal"])
+        s = s[s.isFieldGoal == 1]
+        mid = (s.shotValue == 2) & (pd.to_numeric(s.shotDistance, errors="coerce") >= 10)
+        g = s.assign(mid=mid.astype(int), fga=1).groupby(["teamId", "personId"])[["fga", "mid"]].sum().reset_index()
+        rows.append(g.assign(game_id=f.stem))
+    out = pd.concat(rows, ignore_index=True)
+    return out.rename(columns={"teamId": "team_id", "personId": "player_id"}).astype({"team_id": int, "player_id": int})
+
+
+def _top_conc_prev(paths: Paths) -> pd.DataFrame:
+    """season, team_id, top-2 share of the team's time of possession in the previous season."""
+    rows = []
+    for d in sorted((paths.raw / "tracking_possessions_by_team").glob("*")):
+        for f in d.glob("*.parquet"):
+            t = pd.read_parquet(f)
+            top = pd.to_numeric(t.TIME_OF_POSS, errors="coerce").fillna(0.0)
+            if top.sum() > 0:
+                rows.append(
+                    {"season": d.name, "team_id": int(f.stem), "share": float(top.nlargest(2).sum() / top.sum())}
+                )
+    p = pd.DataFrame(rows)
+    nxt = p.season.map(lambda s: f"{season_start_year(s) + 1}-{str(season_start_year(s) + 2)[-2:]}")
+    return p.assign(season=nxt).rename(columns={"share": "top_conc_prev"})
+
+
+def creation(paths: Paths, games: pd.DataFrame) -> pd.DataFrame:
+    """game_id, team_id and, before each game: top-2 share of this season's shot usage
+    (FGA + 0.44 FTA), the other players' midrange share of field-goal attempts (play-by-play
+    seasons only), and last season's top-2 time-of-possession share."""
+    store = RawStore(paths.raw)
+    shots = _pbp_shots(paths).set_index(["game_id", "team_id", "player_id"])
+    out = []
+    for season in sorted(games.season.unique(), key=season_start_year):
+        lg = nba_stats.load(store, "player_game_logs", season)
+        lg["GAME_ID"] = lg.GAME_ID.astype(str).str.zfill(10)
+        lg = lg[lg.GAME_ID.isin(set(games[games.season == season].game_id)) & (lg.MIN.astype(float) > 0)].copy()
+        lg["u"] = lg.FGA.astype(float) + 0.44 * lg.FTA.astype(float)
+        for tid, g in lg.groupby("TEAM_ID"):
+            use: dict[int, float] = {}
+            fga: dict[int, float] = {}
+            mid: dict[int, float] = {}
+            for (_, gid), gg in g.sort_values(["GAME_DATE", "GAME_ID"]).groupby(["GAME_DATE", "GAME_ID"], sort=True):
+                tot = sum(use.values())
+                row = {"game_id": gid, "team_id": int(tid), "conc_to_date": np.nan, "role_mid_to_date": np.nan}
+                if tot > 0:
+                    top2 = sorted(use, key=lambda p_: use[p_], reverse=True)[:2]
+                    row["conc_to_date"] = sum(use[p] for p in top2) / tot
+                    rf = sum(v for p, v in fga.items() if p not in top2)
+                    if rf > 0:
+                        row["role_mid_to_date"] = sum(v for p, v in mid.items() if p not in top2) / rf
+                out.append(row)
+                for pid, u in zip(gg.PLAYER_ID.astype(int), gg.u):
+                    use[pid] = use.get(pid, 0.0) + float(u)
+                    key = (gid, int(tid), pid)
+                    if key in shots.index:
+                        fga[pid] = fga.get(pid, 0.0) + float(shots.at[key, "fga"])
+                        mid[pid] = mid.get(pid, 0.0) + float(shots.at[key, "mid"])
+    c = pd.DataFrame(out)
+    has_pbp = c.game_id.isin(set(shots.index.get_level_values(0)))
+    c.loc[~has_pbp, "role_mid_to_date"] = np.nan
+    season = games.set_index("game_id").season
+    c["season"] = c.game_id.map(season)
+    c = c.merge(_top_conc_prev(paths), on=["season", "team_id"], how="left")
+    return c[["game_id", "team_id"] + CREATION]
+
+
+def surprise(x: pd.DataFrame) -> pd.DataFrame:
+    """game_id, team_id and, before each game, the team's mean and exponentially weighted mean
+    (half-life SURPRISE_HALFLIFE games) of this season's margin minus the pre-game strength
+    difference and home court (home court: mean home margin of earlier seasons)."""
+    g = x[["season", "game_id", "tipoff_utc", "home_team_id", "away_team_id", "y", "dyn_diff", "home_flag"]].copy()
+    seasons = sorted(g.season.unique(), key=season_start_year)
+    home_mean = g[g.home_flag == 1].groupby("season").y.mean().reindex(seasons)
+    hca = home_mean.expanding().mean().shift(1).fillna(0.0)
+    r = g.y - g.dyn_diff - g.season.map(hca) * g.home_flag
+    long = pd.concat(
+        [
+            pd.DataFrame(
+                {"season": g.season, "game_id": g.game_id, "t": g.tipoff_utc, "team_id": g.home_team_id, "r": r}
+            ),
+            pd.DataFrame(
+                {"season": g.season, "game_id": g.game_id, "t": g.tipoff_utc, "team_id": g.away_team_id, "r": -r}
+            ),
+        ]
+    ).sort_values(["season", "team_id", "t"])
+    grp = long.groupby(["season", "team_id"], sort=False).r
+    long["surprise_n"] = grp.cumcount()
+    long["surprise_mean"] = (grp.cumsum() - long.r) / long.surprise_n.replace(0, np.nan)
+    long["surprise_ewm"] = grp.transform(lambda s: s.shift(1).ewm(halflife=SURPRISE_HALFLIFE).mean())
+    return long[["game_id", "team_id"] + SURPRISE]

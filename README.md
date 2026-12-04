@@ -111,7 +111,11 @@ rows), log loss on 2024-26 goes from 0.5895 to 0.5867 and accuracy from 0.6898 t
 Garbage-time-adjusted strength (play-by-play, all 11,979 games from 2016-17 on, three
 thresholds in `features/garbage_time.py`) predicts margins worse than the raw dynamic strength on
 the selection seasons (mean squared error 182.15 for the best rule against 181.64), and as a
-CatBoost group it raises the selection log loss by 0.0003, so it is not selected.
+CatBoost group it raises the selection log loss by 0.0003, so it is not selected. Two more
+groups help on their own but add nothing once the in-season group is in: creation (this
+season's top-2 shot-usage share, role players' midrange share from play-by-play, last season's
+top-2 time-of-possession share; gain 0.0017 alone, -0.0004 after it) and surprise (this
+season's mean margin beyond the pre-game strength; 0.0012 alone, -0.0007 after it).
 
 ### Remaining-season simulation
 

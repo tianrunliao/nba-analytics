@@ -77,6 +77,8 @@ EXT_GROUPS = {
     "development": _sided(DEVELOPMENT) + ["roster_dev_diff", "guard_dev_diff", "big_dev_diff"],
     "inseason": _sided(INSEASON) + ["roster_post_diff", "guard_post_diff", "big_post_diff"],
     "garbage": GARBAGE,
+    "creation": _sided(GC.CREATION),
+    "surprise": _sided(GC.SURPRISE),
 }
 BASE = GM.GROUPS["strength"] + GM.GROUPS["rest"] + GM.GROUPS["travel"] + GM.GROUPS["injury"] + ["home_flag"]
 
@@ -115,6 +117,8 @@ def build_features(paths: Paths) -> pd.DataFrame:
         # own offensive tendency against what the opponent's defence usually allows
         x[f"mu_{k}_home"] = x[f"off_{k}_home"] - x[f"def_{k}_away"]
         x[f"mu_{k}_away"] = x[f"off_{k}_away"] - x[f"def_{k}_home"]
+    x = _merge_side(x, GC.creation(paths, games), GC.CREATION)
+    x = _merge_side(x, GC.surprise(x), GC.SURPRISE)
     gx, garbage_meta = garbage_features(paths, x)
     if gx is not None:
         x = x.merge(gx, on="game_id", how="left")
