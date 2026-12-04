@@ -10,6 +10,12 @@ Layout under data/raw/:
   player_bio/<season>.parquet          LeagueDashPlayerBioStats (height, weight, age, draft)
   player_index/all.parquet             PlayerIndex, historical (every player: position, height)
   draft_combine/<draft year>.parquet   DraftCombinePlayerAnthro (height, wingspan, reach, weight)
+  tracking_possessions_by_team/<season>/<team_id>.parquet
+                                       the same player measures with the team filter, so a
+                                       player traded mid-season has one row per team
+  tracking_possessions_{player,team}/<season>.parquet
+                                       LeagueDashPtStats "Possessions" (touches, time of possession,
+                                       seconds and dribbles per touch), season totals, 2013-14 on
 
 One file per game makes the long download resumable: files already present are skipped.
 """
@@ -63,6 +69,17 @@ def _season_request(endpoint: str, season: str, timeout: int) -> tuple[str, str]
     elif endpoint == "player_index":
         # historical: every player who ever played, with his (latest) listed position
         ep = playerindex.PlayerIndex(season=season, historical_nullable="1", timeout=timeout)
+    elif endpoint in ("tracking_possessions_player", "tracking_possessions_team"):
+        from nba_api.stats.endpoints import leaguedashptstats
+
+        ep = leaguedashptstats.LeagueDashPtStats(
+            season=season,
+            season_type_all_star="Regular Season",
+            pt_measure_type="Possessions",
+            player_or_team="Player" if endpoint.endswith("player") else "Team",
+            per_mode_simple="Totals",
+            timeout=timeout,
+        )
     elif endpoint == "draft_combine":
         # ``season`` is the draft year here (e.g. "2023" for the 2023-24 rookies)
         ep = draftcombineplayeranthro.DraftCombinePlayerAnthro(season_year=season, timeout=timeout)
@@ -71,7 +88,14 @@ def _season_request(endpoint: str, season: str, timeout: int) -> tuple[str, str]
     return ep.nba_response.get_response(), ep.nba_response.get_url()
 
 
-DATASET = {"player_bio": "LeagueDashPlayerBioStats", "player_index": "PlayerIndex", "draft_combine": "Results"}
+DATASET = {
+    "player_bio": "LeagueDashPlayerBioStats",
+    "player_index": "PlayerIndex",
+    "draft_combine": "Results",
+    "tracking_possessions_player": "LeagueDashPtStats",
+    "tracking_possessions_team": "LeagueDashPtStats",
+}
+TRACKING_FIRST_SEASON = "2013-14"  # player tracking (touches, time of possession) starts here
 
 
 def parse_season(endpoint: str, text: str) -> pd.DataFrame:
@@ -163,6 +187,94 @@ def fetch_pbp_seasons(paths: Paths, cfg: dict, first_season: str) -> dict:
                 log.info("pbp: %d new, %d already present, %d failed (last %s %s)", new, done, failed, season, gid)
     log.info("pbp finished: %d new, %d already present, %d failed", new, done, failed)
     return {"new": new, "present": done, "failed": failed}
+
+
+def fetch_tracking(
+    paths: Paths,
+    cfg: dict,
+    request: Callable[[str, str, int], tuple[str, str]] = _season_request,
+    sleep: Callable[[float], None] = time.sleep,
+) -> list[dict]:
+    """Season totals of the tracking "Possessions" measures, players and teams."""
+    store = RawStore(paths.raw)
+    stats_cfg = cfg["data_sources"]["nba_stats"]
+    timeout = int(stats_cfg["request_timeout_s"])
+    seasons = [
+        s
+        for s in cfg["data_sources"]["seasons"]["historical"]
+        if season_start_year(s) >= season_start_year(TRACKING_FIRST_SEASON)
+    ]
+    out = []
+    for s in seasons:
+        for ep in ("tracking_possessions_player", "tracking_possessions_team"):
+            rec = _store_parquet(
+                store,
+                f"{ep}/{s}.parquet",
+                functools.partial(request, ep, s, timeout),
+                functools.partial(parse_season, ep),
+                {"endpoint": "leaguedashptstats", "name": ep, "season": s},
+                stats_cfg,
+                sleep,
+            )
+            if rec:
+                out.append(rec)
+    return out
+
+
+def _team_tracking_request(season: str, team_id: int, timeout: int) -> tuple[str, str]:
+    from nba_api.stats.endpoints import leaguedashptstats
+
+    ep = leaguedashptstats.LeagueDashPtStats(
+        season=season,
+        season_type_all_star="Regular Season",
+        pt_measure_type="Possessions",
+        player_or_team="Player",
+        per_mode_simple="Totals",
+        team_id_nullable=team_id,
+        timeout=timeout,
+    )
+    return ep.nba_response.get_response(), ep.nba_response.get_url()
+
+
+def _parse_team_tracking(team_id: int, text: str) -> pd.DataFrame:
+    # TEAM_ID / TEAM_ABBREVIATION in the payload are the player's latest team; the stats are
+    # for ``team_id`` only, recorded in FOR_TEAM_ID
+    return parse_season("tracking_possessions_player", text).assign(FOR_TEAM_ID=int(team_id))
+
+
+def fetch_tracking_by_team(
+    paths: Paths,
+    cfg: dict,
+    request: Callable[[str, int, int], tuple[str, str]] = _team_tracking_request,
+    sleep: Callable[[float], None] = time.sleep,
+) -> list[dict]:
+    """Player tracking "Possessions" totals per (season, team): one row per player and team."""
+    store = RawStore(paths.raw)
+    stats_cfg = cfg["data_sources"]["nba_stats"]
+    timeout = int(stats_cfg["request_timeout_s"])
+    games = pd.read_parquet(paths.processed / "games.parquet", columns=["season", "home_team_id"])
+    out = []
+    for s in sorted(games.season.unique(), key=season_start_year):
+        if season_start_year(s) < season_start_year(TRACKING_FIRST_SEASON):
+            continue
+        for tid in sorted(games[games.season == s].home_team_id.astype(int).unique()):
+            rec = _store_parquet(
+                store,
+                f"tracking_possessions_by_team/{s}/{tid}.parquet",
+                functools.partial(request, s, int(tid), timeout),
+                functools.partial(_parse_team_tracking, int(tid)),
+                {
+                    "endpoint": "leaguedashptstats",
+                    "name": "tracking_possessions_by_team",
+                    "season": s,
+                    "team_id": int(tid),
+                },
+                stats_cfg,
+                sleep,
+            )
+            if rec:
+                out.append(rec)
+    return out
 
 
 def fetch_bio(

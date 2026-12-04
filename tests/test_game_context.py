@@ -169,3 +169,36 @@ def test_rookie_design_fills_missing_combine_with_training_means():
     assert X[1, GC.ROOKIE_FEATURES.index("log_pick")] == pytest.approx(np.log(61))  # undrafted
     assert X[1, GC.ROOKIE_FEATURES.index("height")] == 80.0 and X[1, GC.ROOKIE_FEATURES.index("no_combine")] == 1.0
     assert X[0, GC.ROOKIE_FEATURES.index("wingspan_gap")] == 5.0
+
+
+def test_tracking_fetch_covers_tracking_seasons_for_players_and_teams(tmp_path):
+    from nba_sos.config import Paths
+
+    text = json.dumps(
+        {
+            "resultSets": [
+                {"name": "LeagueDashPtStats", "headers": ["PLAYER_ID", "TIME_OF_POSS"], "rowSet": [[1, 300.5]]}
+            ]
+        }
+    )
+    calls = []
+
+    def request(ep, season, timeout):
+        calls.append((ep, season))
+        return text, "https://stats.nba.com/x"
+
+    cfg = {
+        "data_sources": {
+            "nba_stats": {
+                "request_timeout_s": 5,
+                "max_retries": 1,
+                "retry_backoff_s": 0,
+                "sleep_between_requests_s": 0,
+            },
+            "seasons": {"historical": ["2012-13", "2013-14", "2014-15"]},
+        }
+    }
+    recs = GD.fetch_tracking(Paths(tmp_path), cfg, request=request, sleep=lambda s: None)
+    assert {c[1] for c in calls} == {"2013-14", "2014-15"} and len(recs) == 4  # no tracking before 2013-14
+    df = pd.read_parquet(tmp_path / "data" / "raw" / "tracking_possessions_player" / "2013-14.parquet")
+    assert df.TIME_OF_POSS.iloc[0] == 300.5

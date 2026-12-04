@@ -12,6 +12,7 @@ python -m nba_sos.pipeline live                # network: fresh snapshot + lates
 python -m nba_sos.pipeline report-check        # does the official pre-game report improve forecasts made at a cutoff
 python -m nba_sos.pipeline game-model-ext      # extra feature groups, calibration, error analysis
 python -m nba_sos.pipeline fetch-pbp --from 2016-17   # network: play-by-play, one parquet per game
+python -m nba_sos.pipeline fetch-tracking      # network: touches / time of possession per season (2013-14 on)
 python -m nba_sos.pipeline fetch-bio           # network: player height/weight per season, positions
 python -m nba_sos.pipeline line-check          # season-start projections vs preseason win lines (configs/preseason_win_totals.csv)
 python -m nba_sos.pipeline playoff-risers      # players who play better in the playoffs than in the regular season
@@ -64,6 +65,7 @@ def main(argv: list[str] | None = None) -> None:
             "line-check",
             "fetch-pbp",
             "fetch-bio",
+            "fetch-tracking",
             "game-model-ext",
         ],
     )
@@ -247,6 +249,10 @@ def main(argv: list[str] | None = None) -> None:
         from .ingestion.game_detail import fetch_pbp_seasons
 
         print(fetch_pbp_seasons(paths, cfg, args.first_season))
+    elif args.command == "fetch-tracking":
+        from .ingestion.game_detail import fetch_tracking, fetch_tracking_by_team
+
+        print(len(fetch_tracking(paths, cfg)) + len(fetch_tracking_by_team(paths, cfg)), "files written")
     elif args.command == "fetch-bio":
         from .ingestion.game_detail import fetch_bio
 
