@@ -47,6 +47,7 @@ the squared innovations on the tuning seasons. The tuned values are in
 | Wikidata P625 | arena coordinates (QIDs checked by hand) | `configs/venue_aliases.csv`, `configs/venues.csv` |
 | stats.nba.com play-by-play (PlayByPlayV3), 2016-17 on | one parquet per game, for garbage time | `data/raw/pbp/<season>/` |
 | stats.nba.com LeagueDashPlayerBioStats, PlayerIndex, DraftCombinePlayerAnthro | height, age, draft slot, position, combine measurements (parquet) | `data/raw/player_bio/`, `player_index/`, `draft_combine/` |
+| stats.nba.com LeagueDashPtStats "Possessions", 2013-14 on | touches, time of possession, seconds and dribbles per touch; season totals per player, per team, and per player and team (parquet) | `data/raw/tracking_possessions_*` |
 
 `data/raw/manifest.jsonl` records the URL, fetch time and sha256 of every raw file. The data
 come from stats.nba.com and NBA.com, so the NBA terms of use apply, and the data are for
@@ -107,8 +108,10 @@ positional value and height, age development with a rookie prior, and in-season 
 no second group passes the rule. Calibration (Platt, isotonic, temperature) does not beat the
 raw probabilities on the selection seasons. With one fit on seasons up to 2023-24 (`fixed`
 rows), log loss on 2024-26 goes from 0.5895 to 0.5867 and accuracy from 0.6898 to 0.6894.
-Garbage-time-adjusted strength is built from play-by-play once it covers 95% of games from
-2016-17 on; the current report predates that.
+Garbage-time-adjusted strength (play-by-play, all 11,979 games from 2016-17 on, three
+thresholds in `features/garbage_time.py`) predicts margins worse than the raw dynamic strength on
+the selection seasons (mean squared error 182.15 for the best rule against 181.64), and as a
+CatBoost group it raises the selection log loss by 0.0003, so it is not selected.
 
 ### Remaining-season simulation
 
@@ -234,6 +237,7 @@ uv run python -m nba_sos.pipeline playoff-risers
 uv run python -m nba_sos.pipeline report-check
 uv run python -m nba_sos.pipeline line-check       # needs rows in configs/preseason_win_totals.csv
 uv run python -m nba_sos.pipeline fetch-bio        # network: player height/age per season, positions, draft combine
+uv run python -m nba_sos.pipeline fetch-tracking   # network: tracking "Possessions" season totals (2013-14 on)
 uv run python -m nba_sos.pipeline fetch-pbp --from 2016-17   # network: play-by-play, one parquet per game (hours)
 uv run python -m nba_sos.pipeline game-model-ext   # extra feature groups, forward selection, calibration
 ```
