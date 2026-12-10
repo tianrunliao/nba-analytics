@@ -16,6 +16,7 @@ Every forecast uses only information available before tip-off, or before the cut
 | Season simulation | average-team counterfactual SOS with a Shapley split, joint league Monte Carlo (strength uncertainty, roster prior, future injuries, official tie-breakers, NBA Cup), historical date replays | `sos/projection.py`, `sos/availability.py`, `sos/roster_prior.py`, `sos/standings.py`, `sos/cup.py`, `models/season_simulation.py` |
 | Analysis | player values (box-score prior plus five-man lineup RAPM), playoff strength and its improvements, players who rise in the playoffs, stars vs depth | `ratings/` |
 | Live | on-demand snapshot, latest official injury report and projection; Streamlit page | `live.py`, `app/streamlit_app.py` |
+| Data questions | chat page: an LLM (DeepSeek) answers questions with read-only queries on `reports/` and `data/processed/` | `agent/`, `app/agent_app.py` |
 
 ## Method
 
@@ -220,6 +221,22 @@ table and a per-team view with that team's report rows. Nothing runs on a schedu
 projection's availability terms come from game participation before the cutoff; for every
 team whose next game the official report covers, that game also uses the report statuses (see
 "Official injury report" above; `meta.json` records `injury_report_in_projection`).
+
+## Data questions (LLM agent)
+
+```bash
+uv run streamlit run app/agent_app.py
+```
+
+The page answers questions in plain language ("which teams had the hardest schedule in
+2025-26?"). DeepSeek, through its Anthropic-compatible endpoint, gets this README and five
+read-only tools (`src/nba_sos/agent/tools.py`): list the files, describe a table, query a table
+(filters, grouping and aggregation, sorting, at most 200 rows), draw a chart of a query, and read
+a JSON report. It can only open the csv files in `reports/`, the parquet files in
+`data/processed/` and the JSON files in `reports/`; it never fetches data, reruns a model or
+writes a file. Every query and chart it used is shown under the answer. The model and limits are
+set in `configs/agent.yaml` (default `deepseek-flash`). The key goes in
+`configs/agent.local.yaml`, which git ignores, as one line: `api_key: "sk-..."`.
 
 ## Reproduce
 
