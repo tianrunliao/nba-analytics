@@ -1,0 +1,12 @@
+# Data question agent (app/agent_app.py, src/nba_sos/agent/).
+# DeepSeek through its Anthropic-compatible endpoint; models listed by GET https://api.deepseek.com/models
+# on 2026-12-09: deepseek-flash (DeepSeek-V4.1-Flash), deepseek-v4-pro (DeepSeek-V4-Pro).
+# The API key is read from configs/agent.local.yaml (git-ignored), one line:  api_key: "sk-..."
+base_url: "https://api.deepseek.com/anthropic"
+model: "deepseek-flash"
+max_tokens: 8000
+request_timeout_s: 300
+# model turns per question; the answer stops with a note when this is reached
+max_tool_rounds: 12
+# rows of a query result sent to the model (the page shows the same rows)
+max_result_rows: 200
